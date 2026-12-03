@@ -588,5 +588,29 @@
     "country": "CA",
     "categories": [],
     "is_nsfw": false
+  },
+  {
+    "id": "Channel7.bz",
+    "name": "Channel 7",
+    "network": null,
+    "country": "BZ",
+    "categories": [],
+    "is_nsfw": false
+  },
+  {
+    "id": "Tele2000.br",
+    "name": "Tele 2000",
+    "network": null,
+    "country": "BR",
+    "categories": [],
+    "is_nsfw": false
+  },
+  {
+    "id": "CNBCe.tr",
+    "name": "CNBCe",
+    "network": null,
+    "country": "TR",
+    "categories": [],
+    "is_nsfw": false
   }
 ]

@@ -1,9 +1,9 @@
+import { isURI, truncate, loadIssues, loadDiscussions } from '../../utils'
 import { Logger, Collection, Dictionary } from '@freearhey/core'
-import { IssueLoader, PlaylistParser } from '../../core'
 import { Storage } from '@freearhey/storage-js'
-import { isURI, truncate } from '../../utils'
 import { STREAMS_DIR } from '../../constants'
-import { Issue, Stream } from '../../models'
+import { Discussion, Issue, Stream } from '../../models'
+import { PlaylistParser } from '../../core'
 import { data, loadData } from '../../api'
 
 const status = {
@@ -22,11 +22,13 @@ const status = {
 
 async function main() {
   const logger = new Logger()
-  const issueLoader = new IssueLoader()
   let report = new Collection()
 
   logger.info('loading issues...')
-  const issues = await issueLoader.load()
+  const issues = await loadIssues()
+
+  logger.info('loading discussions...')
+  const discussions = await loadDiscussions()
 
   logger.info('loading data from api...')
   await loadData()
@@ -47,7 +49,7 @@ async function main() {
     issue.labels.find((label: string) => label === 'streams:remove')
   )
   removeRequests.forEach((issue: Issue) => {
-    const streamUrls = issue.data.getArray('stream_url') || []
+    const streamUrls = issue.dataSet.getArray('stream_url') || []
 
     if (!streamUrls.length) {
       const result = {
@@ -82,8 +84,8 @@ async function main() {
   const addRequests = issues.filter(issue => issue.labels.includes('streams:add'))
   const addRequestsBuffer = new Dictionary()
   addRequests.forEach((issue: Issue) => {
-    const streamId = issue.data.getString('stream_id') || ''
-    const streamUrl = issue.data.getString('stream_url') || ''
+    const streamId = issue.dataSet.getString('stream_id') || ''
+    const streamUrl = issue.dataSet.getString('stream_url') || ''
     const [channelId] = streamId.split('@')
 
     const result = {
@@ -114,8 +116,8 @@ async function main() {
     issue.labels.find((label: string) => label === 'streams:edit')
   )
   editRequests.forEach((issue: Issue) => {
-    const streamId = issue.data.getString('stream_id') || ''
-    const streamUrl = issue.data.getString('stream_url') || ''
+    const streamId = issue.dataSet.getString('stream_id') || ''
+    const streamUrl = issue.dataSet.getString('stream_url') || ''
     const [channelId] = streamId.split('@')
 
     const result = {
@@ -128,44 +130,71 @@ async function main() {
 
     if (!streamUrl) result.status = status.MISSING_STREAM_URL
     else if (streamsGroupedByUrl.missing(streamUrl)) result.status = status.NONEXISTENT_LINK
-    else if (channelId && data.channelsKeyById.missing(channelId))
+    else if (
+      channelId &&
+      !issue.dataSet.isDeleted('stream_id') &&
+      data.channelsKeyById.missing(channelId)
+    )
       result.status = status.INVALID_CHANNEL_ID
 
     report.add(result)
   })
 
   logger.info('checking channel search requests...')
-  const channelSearchRequests = issues.filter(issue =>
-    issue.labels.find((label: string) => label === 'channel search')
+  const channelSearchRequests = discussions.filter(
+    (discussion: Discussion) => discussion.category === 'Channel Search'
   )
-  const channelSearchRequestsBuffer = new Dictionary()
-  channelSearchRequests.forEach((issue: Issue) => {
-    const streamId = issue.data.getString('stream_id') || issue.data.getString('channel_id') || ''
+
+  const requestsWithFeed = new Set<string>()
+
+  channelSearchRequests.forEach((discussion: Discussion) => {
+    const streamId =
+      discussion.data.getString('stream_id') || discussion.data.getString('channel_id') || ''
     const [channelId, feedId] = streamId.split('@')
 
-    const result = {
-      issueNumber: issue.number,
+    if (channelId && feedId) {
+      requestsWithFeed.add(channelId)
+    }
+  })
+
+  const seenStreamIds = new Set<string>()
+
+  channelSearchRequests.forEach((discussion: Discussion) => {
+    const streamId =
+      discussion.data.getString('stream_id') || discussion.data.getString('channel_id') || ''
+    const [channelId, feedId] = streamId.split('@')
+    const channelData = channelId ? data.channelsKeyById.get(channelId) : null
+
+    const isExactDuplicate = streamId && seenStreamIds.has(streamId)
+    const overlappedByFeeds = !feedId && channelId && requestsWithFeed.has(channelId)
+
+    const rules = [
+      { status: status.MISSING_CHANNEL_ID, when: !channelId },
+      { status: status.INVALID_CHANNEL_ID, when: data.channelsKeyById.missing(channelId) },
+      { status: status.DUPLICATE_REQUEST, when: isExactDuplicate || overlappedByFeeds },
+      {
+        status: status.CHANNEL_BLOCKED,
+        when: data.blocklistRecordsGroupedByChannel.has(channelId)
+      },
+      { status: status.FULFILLED, when: streamsGroupedById.has(streamId) },
+      { status: status.FULFILLED, when: !feedId && streamsGroupedByChannel.has(channelId) },
+      { status: status.CHANNEL_CLOSED, when: channelData && channelData.isClosed() }
+    ]
+
+    const matchedRule = rules.find(rule => rule.when)
+    const finalStatus = matchedRule ? matchedRule.status : status.PENDING
+
+    if (streamId) {
+      seenStreamIds.add(streamId)
+    }
+
+    report.add({
+      issueNumber: discussion.number,
       type: 'channel search',
       streamId: streamId || undefined,
       streamUrl: undefined,
-      status: status.PENDING
-    }
-
-    if (!channelId) result.status = status.MISSING_CHANNEL_ID
-    else if (data.channelsKeyById.missing(channelId)) result.status = status.INVALID_CHANNEL_ID
-    else if (channelSearchRequestsBuffer.has(streamId)) result.status = status.DUPLICATE_REQUEST
-    else if (data.blocklistRecordsGroupedByChannel.has(channelId))
-      result.status = status.CHANNEL_BLOCKED
-    else if (streamsGroupedById.has(streamId)) result.status = status.FULFILLED
-    else if (!feedId && streamsGroupedByChannel.has(channelId)) result.status = status.FULFILLED
-    else {
-      const channelData = data.channelsKeyById.get(channelId)
-      if (channelData && channelData.isClosed()) result.status = status.CHANNEL_CLOSED
-    }
-
-    channelSearchRequestsBuffer.set(streamId, true)
-
-    report.add(result)
+      status: finalStatus
+    })
   })
 
   report = report.sortBy(item => item.issueNumber).filter(item => item.status !== status.PENDING)

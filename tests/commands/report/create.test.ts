@@ -1,3 +1,4 @@
+import { describe, it, expect } from 'vitest'
 import { execSync } from 'child_process'
 
 const ENV_VAR =
@@ -10,7 +11,8 @@ describe('report:create', () => {
     if (process.env.DEBUG === 'true') console.log(cmd, stdout)
 
     expect(
-      stdout.includes(`
+      normalize(stdout).includes(
+        normalize(`
 ┌─────────┬─────────────┬──────────────────┬─────────────────────────────┬────────────────────────────────────────────────────────────────────────────────────────────────────────┬──────────────────────┐
 │ (index) │ issueNumber │ type             │ streamId                    │ streamUrl                                                                                              │ status               │
 ├─────────┼─────────────┼──────────────────┼─────────────────────────────┼────────────────────────────────────────────────────────────────────────────────────────────────────────┼──────────────────────┤
@@ -19,12 +21,21 @@ describe('report:create', () => {
 │ 2       │ 14177       │ 'streams:add'    │ 'TUTV.us'                   │ 'https://livestream.telvue.com/templeuni1/f7b44cfafd5c52223d5498196c8a2e7b.sdp/playlist.m3u8'          │ 'duplicate_link'     │
 │ 3       │ 14178       │ 'streams:add'    │ 'TV3.my'                    │ 'https://live-streams-ssai-01.tonton.com.my/live/2dd2b7cd-1b34-4871-b669-57b5c9beca23/live.isml/.m...' │ 'channel_blocked'    │
 │ 4       │ 14179       │ 'streams:add'    │ 'ManoramaNews.in'           │ '(https://mitelefe.com/Api/Videos/GetSourceUrl/694564/0/HLS / https://ssl.cloud.telefe.com/Api/Vid...' │ 'invalid_stream_url' │
-│ 5       │ 16120       │ 'streams:remove' │ undefined                   │ 'http://190.61.102.67:2000/play/a038/index.m3u8'                                                       │ 'nonexistent_link'   │
-│ 6       │ 19956       │ 'channel search' │ 'CNBCe.tr'                  │ undefined                                                                                              │ 'invalid_channel_id' │
+│ 5       │ 15175       │ 'streams:add'    │ 'Channel7.bz@SD'            │ 'new: https://streamer2.nexgen.bz/07-CHANNEL7/index.m3u8'                                              │ 'invalid_stream_url' │
+│ 6       │ 16120       │ 'streams:remove' │ undefined                   │ 'http://190.61.102.67:2000/play/a038/index.m3u8'                                                       │ 'nonexistent_link'   │
 │ 7       │ 19957       │ 'channel search' │ '13thStreet.au'             │ undefined                                                                                              │ 'channel_closed'     │
-│ 8       │ 20956       │ 'channel search' │ 'IONTV.us'                  │ undefined                                                                                              │ 'fulfilled'          │
-│ 9       │ 25157       │ 'streams:add'    │ 'OnTimeSports.eg@SD'        │ 'OnTime Sports SD.mu38'                                                                                │ 'invalid_stream_url' │
-└─────────┴─────────────┴──────────────────┴─────────────────────────────┴────────────────────────────────────────────────────────────────────────────────────────────────────────┴──────────────────────┘`)
+│ 8       │ 19958       │ 'channel search' │ 'CNBCe.tr@SD'               │ undefined                                                                                              │ 'duplicate_request'  │
+│ 9       │ 19959       │ 'channel search' │ 'CNBCe.com'                 │ undefined                                                                                              │ 'invalid_channel_id' │
+│ 10      │ 19960       │ 'channel search' │ 'CNBCe.tr'                  │ undefined                                                                                              │ 'duplicate_request'  │
+│ 11      │ 20956       │ 'channel search' │ 'IONTV.us'                  │ undefined                                                                                              │ 'fulfilled'          │
+│ 12      │ 25157       │ 'streams:add'    │ 'OnTimeSports.eg@SD'        │ 'OnTime Sports SD.mu38'                                                                                │ 'invalid_stream_url' │
+│ 13      │ 39097       │ 'streams:edit'   │ '~'                         │ 'https://jmp2.uk/plu-5a74b8e1e22a61737979c6bf.m3u8'                                                    │ 'nonexistent_link'   │
+└─────────┴─────────────┴──────────────────┴─────────────────────────────┴────────────────────────────────────────────────────────────────────────────────────────────────────────┴──────────────────────┘`).trim()
+      )
     ).toBe(true)
   })
 })
+
+function normalize(text: string) {
+  return text.replace(/\r\n/g, '\n')
+}

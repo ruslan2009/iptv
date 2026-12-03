@@ -857,5 +857,53 @@
       "America/Port_of_Spain"
     ],
     "video_format": "576i"
+  },
+  {
+    "channel": "Tele2000.br",
+    "id": "SD",
+    "name": "SD",
+    "is_main": true,
+    "broadcast_area": [
+      "c/BR"
+    ],
+    "languages": [
+      "por"
+    ],
+    "timezones": [
+      "America/Port_of_Spain"
+    ],
+    "video_format": "576i"
+  },
+  {
+    "channel": "Channel7.bz",
+    "id": "SD",
+    "name": "SD",
+    "is_main": true,
+    "broadcast_area": [
+      "c/BZ"
+    ],
+    "languages": [
+      "eng"
+    ],
+    "timezones": [
+      "America/New_York"
+    ],
+    "video_format": "576i"
+  },
+  {
+    "channel": "CNBCe.tr",
+    "id": "SD",
+    "name": "SD",
+    "is_main": true,
+    "broadcast_area": [
+      "c/TR"
+    ],
+    "languages": [
+      "eng"
+    ],
+    "timezones": [
+      "America/New_York"
+    ],
+    "video_format": "576i"
   }
 ]

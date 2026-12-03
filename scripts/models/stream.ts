@@ -1,10 +1,11 @@
+import { normalizeURL, isURI } from '../utils'
 import { Collection } from '@freearhey/core'
 import parser from 'iptv-playlist-parser'
-import { normalizeURL } from '../utils'
 import * as sdk from '@iptv-org/sdk'
-import { IssueData } from '../core'
+import { DataSet } from '../core'
 import { data } from '../api'
 import path from 'node:path'
+import { PlaylistOptions } from './playlist'
 
 export class Stream extends sdk.Models.Stream {
   filepath?: string
@@ -12,49 +13,96 @@ export class Stream extends sdk.Models.Stream {
   groupTitle: string = 'Undefined'
   removed: boolean = false
   tvgId?: string
-  label: string | null
   statusCode?: string
+  guides = new Collection<sdk.Models.Guide>()
+  isNot247?: boolean
+  isGeoBlocked?: boolean
+  hasMainFeed?: boolean = false
+  hasUniqueName?: boolean = false
+  channelName?: string
+  feedName?: string
+  countryName?: string
+  channelUniqueName?: string
 
-  updateWithIssue(issueData: IssueData): this {
-    const data = {
-      label: issueData.getString('label'),
-      quality: issueData.getString('quality'),
-      httpUserAgent: issueData.getString('http_user_agent'),
-      httpReferrer: issueData.getString('http_referrer')
+  setGuides(guides?: sdk.Models.Guide[]) {
+    this.guides = new Collection(guides)
+  }
+
+  getGuides(): Collection<sdk.Models.Guide> {
+    return this.guides
+  }
+
+  validate(): Collection<Error> {
+    const errors = new Collection<Error>()
+    if (!isURI(this.url)) {
+      errors.add(new Error(`The stream URL "${this.url}" is invalid`))
     }
 
-    if (data.label !== undefined) this.label = data.label
-    if (data.quality !== undefined) this.quality = data.quality
-    if (data.httpUserAgent !== undefined) this.user_agent = data.httpUserAgent
-    if (data.httpReferrer !== undefined) this.referrer = data.httpReferrer
+    return errors
+  }
+
+  updateWithIssue(dataSet: DataSet): this {
+    if (dataSet.isDeleted('stream_id')) {
+      this.channel = ''
+      this.feed = ''
+      this.updateTvgId().updateTitle().updateFilepath()
+    } else if (dataSet.has('stream_id')) {
+      const streamId = dataSet.getString('stream_id') || ''
+      const [channelId, feedId] = streamId.split('@')
+
+      if (channelId) {
+        this.channel = channelId
+        this.feed = feedId || this.getChannel()?.getMainFeed()?.id || null
+        this.updateTvgId().updateTitle().updateFilepath()
+      }
+    }
+
+    const live247 = dataSet.getBoolean('live_247')
+    const geoBlocked = dataSet.getBoolean('geo_blocked')
+
+    if (live247 !== undefined) this.isNot247 = !live247
+    if (geoBlocked !== undefined) this.isGeoBlocked = geoBlocked
+
+    const quality = dataSet.isDeleted('quality') ? '' : dataSet.getString('quality')
+    const httpUserAgent = dataSet.isDeleted('http_user_agent')
+      ? ''
+      : dataSet.getString('http_user_agent')
+    const httpReferrer = dataSet.isDeleted('http_referrer')
+      ? ''
+      : dataSet.getString('http_referrer')
+
+    if (quality !== undefined) this.quality = quality
+    if (httpUserAgent !== undefined) this.user_agent = httpUserAgent
+    if (httpReferrer !== undefined) this.referrer = httpReferrer
 
     return this
   }
 
   static fromPlaylistItem(data: parser.PlaylistItem): Stream {
-    function escapeRegExp(text) {
+    function escapeRegExp(text: string) {
       return text.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')
     }
 
     function parseName(name: string): {
       title: string
-      label: string
+      labels: string[]
       quality: string
     } {
       let title = name
-      const [, label] = title.match(/ \[(.*)\]$/) || [null, '']
-      title = title.replace(new RegExp(` \\[${escapeRegExp(label)}\\]$`), '')
-      const [, quality] = title.match(/ \(([0-9]+[p|i])\)$/) || [null, '']
+      const [, labels] = title.match(/ \[(.*)\]$/) || [null, '']
+      title = title.replace(new RegExp(` \\[${escapeRegExp(labels)}\\]$`), '')
+      const [, quality] = title.match(/ \(([0-9]+[pi])\)$/) || [null, '']
       title = title.replace(new RegExp(` \\(${quality}\\)$`), '')
 
-      return { title, label, quality }
+      return { title, labels: labels.split(';'), quality }
     }
 
     if (!data.name) throw new Error('"name" property is required')
     if (!data.url) throw new Error('"url" property is required')
 
-    const [channelId, feedId] = data.tvg.id.split('@')
-    const { title, label, quality } = parseName(data.name)
+    const tvgId = data.tvg?.id || ''
+    const [channelId, feedId] = tvgId.split('@')
+    const { title, labels, quality } = parseName(data.name)
 
     const stream = new Stream({
       channel: channelId || null,
@@ -62,13 +110,26 @@ export class Stream extends sdk.Models.Stream {
       title: title,
       quality: quality || null,
       url: data.url,
-      referrer: data.http.referrer || null,
-      user_agent: data.http['user-agent'] || null
+      referrer: data.http?.referrer || null,
+      user_agent: data.http?.['user-agent'] || null,
+      label: null
     })
 
-    stream.tvgId = data.tvg.id
+    stream.tvgId = tvgId
     stream.line = data.line
-    stream.label = label || null
+    stream.isNot247 = labels.includes('Not 24/7')
+    stream.isGeoBlocked = labels.includes('Geo-blocked')
+
+    const feed = stream.getFeed()
+    stream.hasMainFeed = feed?.is_main
+    stream.feedName = feed?.name
+
+    const channel = stream.getChannel()
+    stream.channelName = channel?.name
+
+    const country = channel?.getCountry()
+    stream.countryName = country?.name
+    stream.channelUniqueName = `${channel?.name} (${country?.name})`
 
     return stream
   }
@@ -273,6 +334,14 @@ export class Stream extends sdk.Models.Stream {
     return false
   }
 
+  hasChannel(): boolean {
+    return !!this.channel && !!this.getChannel()
+  }
+
+  hasFeed(): boolean {
+    return !!this.feed && !!this.getFeed()
+  }
+
   hasCategory(category: sdk.Models.Category): boolean {
     const channel = this.getChannel()
 
@@ -292,8 +361,9 @@ export class Stream extends sdk.Models.Stream {
   }
 
   updateTvgId(): this {
-    if (!this.channel) return this
-    if (this.feed) {
+    if (!this.channel) {
+      this.tvgId = ''
+    } else if (this.feed) {
       this.tvgId = `${this.channel}@${this.feed}`
     } else {
       this.tvgId = this.channel
@@ -303,6 +373,8 @@ export class Stream extends sdk.Models.Stream {
   }
 
   updateFilepath(): this {
+    if (this.filepath) return this
+
     const channel = this.getChannel()
     if (!channel) return this
 
@@ -331,9 +403,12 @@ export class Stream extends sdk.Models.Stream {
   }
 
   getLogos(): Collection<sdk.Models.Logo> {
-    const logos = super.getLogos()
+    let logos = super.getLogos()
 
     if (logos.isEmpty()) return new Collection()
+
+    const logosInUse = logos.filter((logo: sdk.Models.Logo) => logo.in_use)
+    if (logosInUse.isNotEmpty()) logos = logosInUse
 
     function format(logo: sdk.Models.Logo): number {
       const levelByFormat = { SVG: 0, PNG: 3, APNG: 1, WebP: 1, AVIF: 1, JPEG: 2, GIF: 1 }
@@ -372,30 +447,72 @@ export class Stream extends sdk.Models.Stream {
     return logo ? logo.url : ''
   }
 
-  getFullTitle(): string {
-    let title = `${this.title}`
-
-    if (this.quality) {
-      title += ` (${this.quality})`
-    }
-
-    if (this.label) {
-      title += ` [${this.label}]`
+  getTitle(options: PlaylistOptions): string {
+    const raw = options.raw || false
+    let title = ''
+    if (raw) {
+      title += this.title
+    } else {
+      if (!this.hasUniqueName) {
+        title += this.channelUniqueName
+      } else {
+        title += this.channelName
+      }
+      if (this.feedName && !this.hasMainFeed) title += ' ' + this.feedName
     }
 
     return title
   }
 
-  toString(options: { public?: boolean } = {}) {
-    options = { ...{ public: false }, ...options }
+  getFullTitle(options: PlaylistOptions): string {
+    let title = this.getTitle(options)
+
+    if (this.quality) {
+      title += ` (${this.quality})`
+    }
+
+    const labels = this.getLabels()
+
+    if (labels.length) {
+      title += ` [${labels.join(';')}]`
+    }
+
+    return title
+  }
+
+  getLabels(): string[] {
+    const labels: string[] = []
+    if (this.isNot247 === true) {
+      labels.push('Not 24/7')
+    }
+
+    if (this.isGeoBlocked === true) {
+      labels.push('Geo-blocked')
+    }
+
+    return labels
+  }
+
+  toString(options: PlaylistOptions = {}) {
+    options = { ...{ public: false, raw: false }, ...options }
 
     let output = `#EXTINF:-1 tvg-id="${this.getTvgId()}"`
 
     if (options.public) {
-      output += ` tvg-logo="${this.getTvgLogo()}" group-title="${this.groupTitle}"`
+      output += ` tvg-logo="${this.getTvgLogo()}"`
+
+      if (this.referrer) {
+        output += ` http-referrer="${this.referrer}"`
+      }
+
+      if (this.user_agent) {
+        output += ` http-user-agent="${this.user_agent}"`
+      }
+
+      output += ` group-title="${this.groupTitle}"`
     }
 
-    output += `,${this.getFullTitle()}`
+    output += `,${this.getFullTitle(options)}`
 
     if (this.referrer) {
       output += `\r\n#EXTVLCOPT:http-referrer=${this.referrer}`
@@ -423,6 +540,7 @@ export class Stream extends sdk.Models.Stream {
       title: this.title,
       url: this.url,
       quality: this.quality,
+      labels: this.getLabels(),
       user_agent: this.user_agent,
       referrer: this.referrer
     }

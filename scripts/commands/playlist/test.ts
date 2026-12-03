@@ -5,8 +5,8 @@ import { Logger, Collection } from '@freearhey/core'
 import { program, OptionValues } from 'commander'
 import { Storage } from '@freearhey/storage-js'
 import { Playlist, Stream } from '../../models'
+import { loadData, data } from '../../api'
 import { truncate } from '../../utils'
-import { loadData } from '../../api'
 import { eachLimit } from 'async'
 import dns from 'node:dns'
 import chalk from 'chalk'
@@ -17,11 +17,19 @@ const LIVE_UPDATE_MAX_STREAMS = 100
 
 let errors = 0
 let warnings = 0
-const results: { [key: string]: string } = {}
 let interval: string | number | NodeJS.Timeout | undefined
 let streams = new Collection<Stream>()
 let isLiveUpdateEnabled = true
-const errorStatusCodes = ['ENOTFOUND', 'HTTP_404_NOT_FOUND', 'HTTP_404_UNKONWN_ERROR']
+const errorStatusCodes = [
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'ENETUNREACH',
+  'EPROTO',
+  'HTTP_404_',
+  'HTTP_404_NOT_FOUND',
+  'HTTP_404_UNKNOWN_ERROR',
+  'HTTP_410_GONE'
+]
 
 program
   .argument('[filepath...]', 'Path to file to test')
@@ -50,6 +58,7 @@ const rootStorage = new Storage(ROOT_DIR)
 async function main() {
   if (await isOffline()) {
     logger.error(chalk.red('Internet connection is required for the script to work'))
+    process.exitCode = 1
     return
   }
 
@@ -62,6 +71,10 @@ async function main() {
   })
   const files = program.args.length ? program.args : await rootStorage.list(`${STREAMS_DIR}/*.m3u`)
   streams = await parser.parse(files)
+  streams = streams.map((stream: Stream) => {
+    stream.setGuides(data.guidesGroupedByStreamId.get(stream.getId()))
+    return stream
+  })
 
   logger.info(`found ${streams.count()} streams`)
   if (streams.count() > LIVE_UPDATE_MAX_STREAMS) isLiveUpdateEnabled = false
@@ -91,24 +104,16 @@ async function main() {
 main()
 
 async function runTest(stream: Stream) {
-  const key = stream.getUniqKey()
-  results[key] = chalk.white('LOADING...')
-
+  stream.statusCode = 'LOADING...'
   const result: StreamTesterResult = await tester.test(stream)
-
   stream.statusCode = result.status.code
 
-  let status = ''
-  if (result.status.ok) status = chalk.green('OK')
-  else if (errorStatusCodes.includes(result.status.code)) {
-    status = chalk.red(result.status.code)
+  if (stream.statusCode === 'OK') return
+  if (errorStatusCodes.includes(stream.statusCode) && !stream.getLabels().length) {
     errors++
   } else {
-    status = chalk.yellow(result.status.code)
     warnings++
   }
-
-  results[key] = status
 }
 
 function drawTable() {
@@ -124,19 +129,24 @@ function drawTable() {
         { name: '', alignment: 'center', minLen: 3, maxLen: 3 },
         { name: 'tvg-id', alignment: 'left', color: 'green', minLen: 25, maxLen: 25 },
         { name: 'url', alignment: 'left', color: 'green', minLen: 100, maxLen: 100 },
+        { name: 'labels', alignment: 'left', color: 'yellow', minLen: 13, maxLen: 13 },
         { name: 'status', alignment: 'left', minLen: 25, maxLen: 25 }
       ]
     })
+
     streams.forEach((stream: Stream, index: number) => {
-      const key = stream.getUniqKey()
-      const status = results[key] || chalk.gray('PENDING')
-      const tvgId = stream.getTvgId()
+      const tvgId = truncate(stream.getTvgId(), 25)
+      const url = truncate(stream.url, 100)
+      const color = getColor(stream)
+      const labels = stream.getLabels().join(';')
+      const status = stream.statusCode || 'PENDING'
 
       const row = {
         '': index,
-        'tvg-id': truncate(tvgId, 25),
-        url: truncate(stream.url, 100),
-        status
+        'tvg-id': chalk[color](tvgId),
+        url: chalk[color](url),
+        labels: chalk[color](labels),
+        status: chalk[color](status)
       }
       table.append(row)
     })
@@ -152,11 +162,9 @@ async function removeBrokenLinks() {
   for (const filepath of streamsGrouped.keys()) {
     let streams: Collection<Stream> = new Collection(streamsGrouped.get(filepath))
 
-    streams = streams.filter((stream: Stream) =>
-      !stream.statusCode ? true : !errorStatusCodes.includes(stream.statusCode)
-    )
+    streams = streams.filter((stream: Stream) => !isBroken(stream))
 
-    const playlist = new Playlist(streams, { public: false })
+    const playlist = new Playlist(streams, { public: false, raw: true })
     await rootStorage.save(filepath, playlist.toString())
   }
 }
@@ -188,11 +196,25 @@ async function onFinish(error: Error | null | undefined) {
   process.exit(0)
 }
 
-async function isOffline() {
-  return new Promise((resolve, reject) => {
-    dns.lookup('info.cern.ch', err => {
-      if (err) resolve(true)
-      reject(false)
-    })
-  }).catch(() => {})
+async function isOffline(): Promise<boolean> {
+  return new Promise(resolve => {
+    dns.lookup('info.cern.ch', err => resolve(Boolean(err)))
+  })
+}
+
+function getColor(stream: Stream): string {
+  if (!stream.statusCode) return 'gray'
+  if (stream.statusCode === 'LOADING...') return 'white'
+  if (stream.statusCode === 'OK') return 'green'
+  if (errorStatusCodes.includes(stream.statusCode) && !stream.getLabels().length) return 'red'
+
+  return 'yellow'
+}
+
+function isBroken(stream: Stream): boolean {
+  if (!stream.statusCode) return false
+  if (stream.getLabels().length) return false
+  if (!errorStatusCodes.includes(stream.statusCode)) return false
+
+  return true
 }
